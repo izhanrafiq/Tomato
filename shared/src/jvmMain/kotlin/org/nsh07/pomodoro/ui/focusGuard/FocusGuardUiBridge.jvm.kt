@@ -43,3 +43,9 @@ actual fun FocusGuardSessionSection(
     onOpenFocusGuardSettings: () -> Unit,
     modifier: Modifier
 ) = Unit
+
+@Composable
+actual fun FocusGuardTimerBadge(
+    onOpenFocusGuardSettings: () -> Unit,
+    modifier: Modifier
+) = Unit

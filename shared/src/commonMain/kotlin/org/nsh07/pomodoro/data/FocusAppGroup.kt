@@ -27,18 +27,26 @@ import androidx.room3.Relation
 
 /**
  * Custom user-defined app group for Focus Guard (orthogonal to [Topic]).
- * Group names are unique case-insensitively.
+ * Groups are scoped to either `BLOCKLIST` or `ALLOWLIST` via [listType].
+ * Group names are unique case-insensitively within the same [listType].
  */
 @Entity(
     tableName = "focus_app_group",
-    indices = [Index(value = ["name"], unique = true)]
+    indices = [Index(value = ["name", "listType"], unique = true)]
 )
 data class FocusAppGroup(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0,
     @ColumnInfo(collate = ColumnInfo.NOCASE)
-    val name: String
-)
+    val name: String,
+    @ColumnInfo(defaultValue = LIST_TYPE_BLOCKLIST)
+    val listType: String = LIST_TYPE_BLOCKLIST
+) {
+    companion object {
+        const val LIST_TYPE_BLOCKLIST = "BLOCKLIST"
+        const val LIST_TYPE_ALLOWLIST = "ALLOWLIST"
+    }
+}
 
 /**
  * Join table linking an installed Android package name to a [FocusAppGroup].

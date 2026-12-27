@@ -27,12 +27,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -48,6 +52,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
@@ -69,6 +75,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.core.layout.WindowSizeClass.Companion.WIDTH_DP_EXPANDED_LOWER_BOUND
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
+import org.nsh07.pomodoro.data.Topic
+import org.nsh07.pomodoro.focusGuard.FocusGuardConfig
+import org.nsh07.pomodoro.focusGuard.FocusGuardMode
 import org.nsh07.pomodoro.focusGuard.FocusGuardPermissions
 import org.nsh07.pomodoro.focusGuard.FocusGuardViewModel
 import org.nsh07.pomodoro.ui.mergePaddingValues
@@ -92,8 +101,11 @@ import tomato.shared.generated.resources.clear
 import tomato.shared.generated.resources.focus_guard
 import tomato.shared.generated.resources.focus_guard_accessibility_desc
 import tomato.shared.generated.resources.focus_guard_accessibility_title
-import tomato.shared.generated.resources.focus_guard_active_groups
+import tomato.shared.generated.resources.focus_guard_active_groups_allowlist
+import tomato.shared.generated.resources.focus_guard_active_groups_blocklist
 import tomato.shared.generated.resources.focus_guard_active_groups_desc
+import tomato.shared.generated.resources.focus_guard_allow_temp_unlock
+import tomato.shared.generated.resources.focus_guard_allow_temp_unlock_desc
 import tomato.shared.generated.resources.focus_guard_app_groups
 import tomato.shared.generated.resources.focus_guard_app_groups_desc
 import tomato.shared.generated.resources.focus_guard_battery_desc
@@ -101,14 +113,24 @@ import tomato.shared.generated.resources.focus_guard_battery_title
 import tomato.shared.generated.resources.focus_guard_best_effort_note
 import tomato.shared.generated.resources.focus_guard_block_apps
 import tomato.shared.generated.resources.focus_guard_block_apps_desc
+import tomato.shared.generated.resources.focus_guard_clear_stats
+import tomato.shared.generated.resources.focus_guard_deflected_count
+import tomato.shared.generated.resources.focus_guard_deflected_count_one
 import tomato.shared.generated.resources.focus_guard_dismiss_existing
 import tomato.shared.generated.resources.focus_guard_dismiss_existing_desc
+import tomato.shared.generated.resources.focus_guard_dismissed_digest_summary
+import tomato.shared.generated.resources.focus_guard_dismissed_digest_title
 import tomato.shared.generated.resources.focus_guard_dnd_note
 import tomato.shared.generated.resources.focus_guard_enable
 import tomato.shared.generated.resources.focus_guard_enable_desc
 import tomato.shared.generated.resources.focus_guard_group_app_count
 import tomato.shared.generated.resources.focus_guard_group_app_count_one
 import tomato.shared.generated.resources.focus_guard_manage_groups
+import tomato.shared.generated.resources.focus_guard_mode
+import tomato.shared.generated.resources.focus_guard_mode_allowlist
+import tomato.shared.generated.resources.focus_guard_mode_allowlist_desc
+import tomato.shared.generated.resources.focus_guard_mode_blocklist
+import tomato.shared.generated.resources.focus_guard_mode_blocklist_desc
 import tomato.shared.generated.resources.focus_guard_no_groups
 import tomato.shared.generated.resources.focus_guard_notification_listener_desc
 import tomato.shared.generated.resources.focus_guard_notification_listener_title
@@ -122,8 +144,19 @@ import tomato.shared.generated.resources.focus_guard_permissions
 import tomato.shared.generated.resources.focus_guard_post_delivery_note
 import tomato.shared.generated.resources.focus_guard_privacy_note
 import tomato.shared.generated.resources.focus_guard_restricted_notice
+import tomato.shared.generated.resources.focus_guard_save
+import tomato.shared.generated.resources.focus_guard_session_activity
 import tomato.shared.generated.resources.focus_guard_suppress_notifications
 import tomato.shared.generated.resources.focus_guard_suppress_notifications_desc
+import tomato.shared.generated.resources.focus_guard_temp_unlock_duration
+import tomato.shared.generated.resources.focus_guard_temp_unlock_duration_desc
+import tomato.shared.generated.resources.focus_guard_temp_unlock_minute_chip
+import tomato.shared.generated.resources.focus_guard_topic_custom_groups
+import tomato.shared.generated.resources.focus_guard_topic_custom_groups_one
+import tomato.shared.generated.resources.focus_guard_topic_presets
+import tomato.shared.generated.resources.focus_guard_topic_presets_desc
+import tomato.shared.generated.resources.focus_guard_topic_use_global
+import tomato.shared.generated.resources.focus_guard_topic_using_global
 import tomato.shared.generated.resources.folder
 import tomato.shared.generated.resources.info
 import tomato.shared.generated.resources.settings
@@ -147,9 +180,13 @@ fun FocusGuardSettingsScreen(
 
     val config by viewModel.config.collectAsStateWithLifecycle()
     val groups by viewModel.groups.collectAsStateWithLifecycle()
+    val topics by viewModel.topics.collectAsStateWithLifecycle()
+    val installedAppLabels by viewModel.installedAppLabels.collectAsStateWithLifecycle()
+    val sessionStats by viewModel.sessionStats.collectAsStateWithLifecycle()
     val permissionStatus by viewModel.permissionStatus.collectAsStateWithLifecycle()
 
     var activeRationale by remember { mutableStateOf<PermissionRationaleDialog?>(null) }
+    var editingTopicPreset by remember { mutableStateOf<Topic?>(null) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -230,6 +267,97 @@ fun FocusGuardSettingsScreen(
         )
     }
 
+    editingTopicPreset?.let { topic ->
+        val mode = config.mode
+        val modeOverrides = config.topicOverridesFor(mode)
+        val modeGlobal = config.activeGroupIdsFor(mode)
+        val existingIds = remember(groups) { groups.mapTo(mutableSetOf()) { it.group.id } }
+        val initialOverride = modeOverrides[topic.id]?.filterTo(mutableSetOf()) {
+            it in existingIds
+        }
+        var selected by remember(topic.id, mode, initialOverride) {
+            mutableStateOf<Set<Long>>(
+                initialOverride ?: modeGlobal.filterTo(mutableSetOf()) {
+                    it in existingIds
+                }
+            )
+        }
+
+        AlertDialog(
+            onDismissRequest = { editingTopicPreset = null },
+            title = {
+                Text(
+                    "${topic.name} · ${
+                        if (mode == FocusGuardMode.ALLOWLIST) {
+                            stringResource(Res.string.focus_guard_mode_allowlist)
+                        } else {
+                            stringResource(Res.string.focus_guard_mode_blocklist)
+                        }
+                    }"
+                )
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    if (groups.isEmpty()) {
+                        Text(
+                            stringResource(Res.string.focus_guard_no_groups),
+                            style = typography.bodyMedium,
+                            color = colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        groups.forEach { groupWithPkgs ->
+                            val isChecked = groupWithPkgs.group.id in selected
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = { checked ->
+                                        selected = if (checked) selected + groupWithPkgs.group.id
+                                        else selected - groupWithPkgs.group.id
+                                    }
+                                )
+                                Text(groupWithPkgs.group.name, style = typography.bodyLarge)
+                            }
+                        }
+                    }
+                    if (topic.id in modeOverrides) {
+                        TextButton(
+                            onClick = {
+                                viewModel.setTopicGroupOverride(topic.id, null, mode)
+                                editingTopicPreset = null
+                            }
+                        ) {
+                            Text(stringResource(Res.string.focus_guard_topic_use_global))
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingTopicPreset = null }) {
+                    Text(stringResource(Res.string.cancel))
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.setTopicGroupOverride(topic.id, selected, mode)
+                        editingTopicPreset = null
+                    }
+                ) {
+                    Text(stringResource(Res.string.focus_guard_save))
+                }
+            }
+        )
+    }
+
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -291,7 +419,7 @@ fun FocusGuardSettingsScreen(
                         title = stringResource(Res.string.focus_guard_enable),
                         description = stringResource(Res.string.focus_guard_enable_desc),
                         index = 0,
-                        count = 4,
+                        count = 5,
                         onCheckedChange = {
                             haptic.performToggle(it)
                             viewModel.setEnabled(it)
@@ -306,7 +434,7 @@ fun FocusGuardSettingsScreen(
                         title = stringResource(Res.string.focus_guard_block_apps),
                         description = stringResource(Res.string.focus_guard_block_apps_desc),
                         index = 1,
-                        count = 4,
+                        count = 5,
                         onCheckedChange = {
                             haptic.performToggle(it)
                             viewModel.setBlockApps(it)
@@ -315,13 +443,96 @@ fun FocusGuardSettingsScreen(
                 }
                 item {
                     FocusGuardToggleItem(
+                        checked = config.allowTempUnlock,
+                        enabled = config.enabled && config.blockApps,
+                        icon = null,
+                        title = stringResource(Res.string.focus_guard_allow_temp_unlock),
+                        description = stringResource(Res.string.focus_guard_allow_temp_unlock_desc),
+                        index = 2,
+                        count = 5,
+                        onCheckedChange = {
+                            haptic.performToggle(it)
+                            viewModel.setAllowTempUnlock(it)
+                        }
+                    )
+                }
+                if (config.enabled && config.blockApps && config.allowTempUnlock) {
+                    item {
+                        Surface(
+                            shape = shapes.large,
+                            color = listItemColors.containerColor,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp)
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                            ) {
+                                Text(
+                                    stringResource(Res.string.focus_guard_temp_unlock_duration),
+                                    style = typography.titleSmall
+                                )
+                                Text(
+                                    stringResource(
+                                        Res.string.focus_guard_temp_unlock_duration_desc,
+                                        config.clampedTempUnlockMinutes
+                                    ),
+                                    style = typography.bodySmall,
+                                    color = colorScheme.onSurfaceVariant
+                                )
+                                val durationColors = ToggleButtonDefaults.colors(
+                                    containerColor = colorScheme.surfaceContainerHigh,
+                                    checkedContainerColor = colorScheme.secondaryContainer,
+                                    checkedContentColor = colorScheme.onSecondaryContainer
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    (FocusGuardConfig.MIN_TEMP_UNLOCK_MINUTES..FocusGuardConfig.MAX_TEMP_UNLOCK_MINUTES)
+                                        .forEach { minutes ->
+                                            ToggleButton(
+                                                checked = config.clampedTempUnlockMinutes == minutes,
+                                                onCheckedChange = {
+                                                    haptic.performToggle(true)
+                                                    viewModel.setTempUnlockDurationMinutes(minutes)
+                                                },
+                                                shapes = when (minutes) {
+                                                    FocusGuardConfig.MIN_TEMP_UNLOCK_MINUTES ->
+                                                        ButtonGroupDefaults.connectedLeadingButtonShapes()
+
+                                                    FocusGuardConfig.MAX_TEMP_UNLOCK_MINUTES ->
+                                                        ButtonGroupDefaults.connectedTrailingButtonShapes()
+
+                                                    else ->
+                                                        ButtonGroupDefaults.connectedMiddleButtonShapes()
+                                                },
+                                                colors = durationColors,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text(
+                                                    stringResource(
+                                                        Res.string.focus_guard_temp_unlock_minute_chip,
+                                                        minutes
+                                                    )
+                                                )
+                                            }
+                                        }
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    FocusGuardToggleItem(
                         checked = config.suppressNotifications,
                         enabled = config.enabled,
                         icon = null,
                         title = stringResource(Res.string.focus_guard_suppress_notifications),
                         description = stringResource(Res.string.focus_guard_suppress_notifications_desc),
-                        index = 2,
-                        count = 4,
+                        index = 3,
+                        count = 5,
                         onCheckedChange = {
                             haptic.performToggle(it)
                             viewModel.setSuppressNotifications(it)
@@ -335,13 +546,156 @@ fun FocusGuardSettingsScreen(
                         icon = null,
                         title = stringResource(Res.string.focus_guard_dismiss_existing),
                         description = stringResource(Res.string.focus_guard_dismiss_existing_desc),
-                        index = 3,
-                        count = 4,
+                        index = 4,
+                        count = 5,
                         onCheckedChange = {
                             haptic.performToggle(it)
                             viewModel.setDismissExistingNotifications(it)
                         }
                     )
+                }
+
+                // Enforcement mode (Blocklist vs Allowlist)
+                item { Spacer(Modifier.height(14.dp)) }
+                item {
+                    Text(
+                        stringResource(Res.string.focus_guard_mode),
+                        style = typography.titleSmallEmphasized,
+                        color = colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                    )
+                }
+                item {
+                    val toggleColors = ToggleButtonDefaults.colors(
+                        containerColor = listItemColors.containerColor,
+                        checkedContainerColor = colorScheme.secondaryContainer,
+                        checkedContentColor = colorScheme.onSecondaryContainer
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ToggleButton(
+                                checked = config.mode == FocusGuardMode.BLOCKLIST,
+                                onCheckedChange = {
+                                    haptic.performToggle(true)
+                                    viewModel.setMode(FocusGuardMode.BLOCKLIST)
+                                },
+                                enabled = config.enabled,
+                                shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
+                                colors = toggleColors,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(Res.string.focus_guard_mode_blocklist))
+                            }
+                            ToggleButton(
+                                checked = config.mode == FocusGuardMode.ALLOWLIST,
+                                onCheckedChange = {
+                                    haptic.performToggle(true)
+                                    viewModel.setMode(FocusGuardMode.ALLOWLIST)
+                                },
+                                enabled = config.enabled,
+                                shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                                colors = toggleColors,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(Res.string.focus_guard_mode_allowlist))
+                            }
+                        }
+                        Text(
+                            text = if (config.mode == FocusGuardMode.ALLOWLIST) {
+                                stringResource(Res.string.focus_guard_mode_allowlist_desc)
+                            } else {
+                                stringResource(Res.string.focus_guard_mode_blocklist_desc)
+                            },
+                            style = typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+                }
+
+                // Session activity & dismissed notification digest (counts only, no text)
+                if (sessionStats.hasActivity) {
+                    item { Spacer(Modifier.height(14.dp)) }
+                    item {
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp)
+                        ) {
+                            Text(
+                                stringResource(Res.string.focus_guard_session_activity),
+                                style = typography.titleSmallEmphasized,
+                                color = colorScheme.primary
+                            )
+                            TextButton(onClick = viewModel::clearSessionStats) {
+                                Text(stringResource(Res.string.focus_guard_clear_stats))
+                            }
+                        }
+                    }
+                    item {
+                        Surface(
+                            shape = shapes.large,
+                            color = listItemColors.containerColor,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(16.dp)
+                            ) {
+                                if (sessionStats.deflectedAppsCount > 0) {
+                                    Text(
+                                        text = if (sessionStats.deflectedAppsCount == 1) {
+                                            stringResource(Res.string.focus_guard_deflected_count_one)
+                                        } else {
+                                            stringResource(
+                                                Res.string.focus_guard_deflected_count,
+                                                sessionStats.deflectedAppsCount
+                                            )
+                                        },
+                                        style = typography.titleMedium
+                                    )
+                                }
+                                if (sessionStats.dismissedNotificationsByPackage.isNotEmpty()) {
+                                    Text(
+                                        stringResource(Res.string.focus_guard_dismissed_digest_title),
+                                        style = typography.titleSmall
+                                    )
+                                    Text(
+                                        stringResource(
+                                            Res.string.focus_guard_dismissed_digest_summary,
+                                            sessionStats.totalDismissedNotifications,
+                                            sessionStats.dismissedNotificationsByPackage.size
+                                        ),
+                                        style = typography.bodySmall,
+                                        color = colorScheme.onSurfaceVariant
+                                    )
+                                    val sorted = remember(sessionStats.dismissedNotificationsByPackage) {
+                                        sessionStats.dismissedNotificationsByPackage.entries
+                                            .sortedByDescending { it.value }
+                                    }
+                                    sorted.forEach { (pkg, count) ->
+                                        val label = installedAppLabels[pkg] ?: pkg
+                                        Row(
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(label, style = typography.bodyMedium)
+                                            Text(
+                                                count.toString(),
+                                                style = typography.labelLarge,
+                                                color = colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // App Groups link
@@ -361,11 +715,15 @@ fun FocusGuardSettingsScreen(
                     ) { Text(stringResource(Res.string.focus_guard_manage_groups)) }
                 }
 
-                // Active App Groups selector
+                // Active App Groups selector (scoped to current mode: Blocklist vs Allowlist)
                 item { Spacer(Modifier.height(14.dp)) }
                 item {
                     Text(
-                        stringResource(Res.string.focus_guard_active_groups),
+                        if (config.mode == FocusGuardMode.ALLOWLIST) {
+                            stringResource(Res.string.focus_guard_active_groups_allowlist)
+                        } else {
+                            stringResource(Res.string.focus_guard_active_groups_blocklist)
+                        },
                         style = typography.titleSmallEmphasized,
                         color = colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
@@ -387,9 +745,13 @@ fun FocusGuardSettingsScreen(
                         }
                     }
                 } else {
-                    itemsIndexed(groups, key = { _, g -> g.group.id }) { index, groupWithPkgs ->
-                        val isActive = groupWithPkgs.group.id in config.activeGroupIds
-                        val count = groupWithPkgs.packages.size
+                    itemsIndexed(groups, key = { _, g -> "${config.mode}_${g.group.id}" }) { index, groupWithPkgs ->
+                        val protectedPackages = remember { viewModel.getProtectedPackages() }
+                        val activeForMode = config.activeGroupIdsFor(config.mode)
+                        val isActive = groupWithPkgs.group.id in activeForMode
+                        val count = remember(groupWithPkgs.packages, protectedPackages) {
+                            groupWithPkgs.packages.count { it.packageName !in protectedPackages }
+                        }
                         SegmentedListItem(
                             leadingContent = {
                                 Checkbox(
@@ -410,6 +772,50 @@ fun FocusGuardSettingsScreen(
                                 viewModel.toggleGroupActive(groupWithPkgs.group.id)
                             }
                         ) { Text(groupWithPkgs.group.name) }
+                    }
+                }
+
+                // Per-Topic presets (optional)
+                if (topics.isNotEmpty() && groups.isNotEmpty()) {
+                    item { Spacer(Modifier.height(14.dp)) }
+                    item {
+                        Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
+                            Text(
+                                stringResource(Res.string.focus_guard_topic_presets),
+                                style = typography.titleSmallEmphasized,
+                                color = colorScheme.primary
+                            )
+                            Text(
+                                stringResource(Res.string.focus_guard_topic_presets_desc),
+                                style = typography.bodySmall,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    itemsIndexed(topics, key = { _, t -> "topic_${config.mode}_${t.id}" }) { index, topic ->
+                        val overrideIds = config.topicOverridesFor(config.mode)[topic.id]
+                        val existingIds = remember(groups) { groups.mapTo(mutableSetOf()) { it.group.id } }
+                        val validOverrideCount = overrideIds?.count { it in existingIds }
+                        SegmentedListItem(
+                            supportingContent = {
+                                Text(
+                                    when (validOverrideCount) {
+                                        null -> stringResource(Res.string.focus_guard_topic_using_global)
+                                        1 -> stringResource(Res.string.focus_guard_topic_custom_groups_one)
+                                        else -> stringResource(
+                                            Res.string.focus_guard_topic_custom_groups,
+                                            validOverrideCount
+                                        )
+                                    }
+                                )
+                            },
+                            trailingContent = {
+                                Icon(painterResource(Res.drawable.arrow_forward_big), null)
+                            },
+                            shapes = segmentedListItemShapes(index, topics.size),
+                            colors = listItemColors,
+                            onClick = { editingTopicPreset = topic }
+                        ) { Text(topic.name) }
                     }
                 }
 

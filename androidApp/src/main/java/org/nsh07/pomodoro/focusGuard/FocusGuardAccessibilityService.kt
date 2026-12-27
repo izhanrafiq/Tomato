@@ -31,6 +31,7 @@ import org.koin.core.component.inject
 class FocusGuardAccessibilityService : AccessibilityService(), KoinComponent {
 
     private val safetyAllowlist: FocusGuardSafetyAllowlist by inject()
+    private val controller: FocusGuardController by inject()
 
     private var lastBlockedPackage: String? = null
     private var lastBlockLaunchElapsedMs: Long = 0L
@@ -45,23 +46,23 @@ class FocusGuardAccessibilityService : AccessibilityService(), KoinComponent {
         val packageName = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
 
         val effective = FocusGuardSnapshotStore.load(this)
-        if (!effective.isFocusSessionEnforced || !effective.shouldBlockApps) return
-        if (packageName !in effective.targetPackages) {
-            // Reset debounce when user navigates away to a non-blocked app
+        val now = SystemClock.elapsedRealtime()
+        val protected = safetyAllowlist.getProtectedPackages()
+
+        if (!effective.shouldBlockPackage(packageName, protected, now)) {
             if (packageName != this.packageName) {
                 lastBlockedPackage = null
             }
             return
         }
 
-        if (safetyAllowlist.isProtected(packageName)) return
-
-        val now = SystemClock.elapsedRealtime()
         if (packageName == lastBlockedPackage && now - lastBlockLaunchElapsedMs < BLOCK_DEBOUNCE_MS) {
             return
         }
         lastBlockedPackage = packageName
         lastBlockLaunchElapsedMs = now
+
+        controller.recordAppDeflected()
 
         val blockIntent = Intent(this, FocusGuardBlockActivity::class.java).apply {
             addFlags(

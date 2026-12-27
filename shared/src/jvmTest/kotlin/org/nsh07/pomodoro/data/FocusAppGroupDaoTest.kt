@@ -31,26 +31,37 @@ class FocusAppGroupDaoTest : DatabaseTest() {
     private val repository by lazy { AppFocusAppGroupRepository(dao, Dispatchers.Unconfined) }
 
     @Test
-    fun createRenameAndDeleteGroup_worksCaseInsensitively() = runBlocking {
-        val id = repository.createGroup("Social Media")
-        assertTrue(id > 0L)
+    fun createRenameAndDeleteGroup_worksCaseInsensitivelyWithinSameListType() = runBlocking {
+        val blockId = repository.createGroup("Social Media", FocusAppGroup.LIST_TYPE_BLOCKLIST)
+        assertTrue(blockId > 0L)
 
-        // Duplicate name differing only in case is rejected
-        assertEquals(-1L, repository.createGroup("social media"))
+        // Duplicate name differing only in case within same listType is rejected
+        assertEquals(-1L, repository.createGroup("social media", FocusAppGroup.LIST_TYPE_BLOCKLIST))
+
+        // Same name IS allowed in the opposite listType (Allowlist vs Blocklist)
+        val allowId = repository.createGroup("Social Media", FocusAppGroup.LIST_TYPE_ALLOWLIST)
+        assertTrue(allowId > 0L)
 
         // Blank name rejected
-        assertEquals(-1L, repository.createGroup("   "))
+        assertEquals(-1L, repository.createGroup("   ", FocusAppGroup.LIST_TYPE_BLOCKLIST))
 
-        assertTrue(repository.renameGroup(id, "Distractions"))
-        val all = repository.observeAllGroupsWithPackages().first()
-        assertEquals(listOf("Distractions"), all.map { it.group.name })
+        assertTrue(repository.renameGroup(blockId, "Distractions"))
+        val blockGroups = repository.observeGroupsWithPackagesByType(FocusAppGroup.LIST_TYPE_BLOCKLIST).first()
+        val allowGroups = repository.observeGroupsWithPackagesByType(FocusAppGroup.LIST_TYPE_ALLOWLIST).first()
+        assertEquals(listOf("Distractions"), blockGroups.map { it.group.name })
+        assertEquals(listOf("Social Media"), allowGroups.map { it.group.name })
 
-        val otherId = repository.createGroup("Games")
-        assertFalse(repository.renameGroup(otherId, "distractions"))
+        val otherBlockId = repository.createGroup("Games", FocusAppGroup.LIST_TYPE_BLOCKLIST)
+        assertFalse(repository.renameGroup(otherBlockId, "distractions"))
 
-        repository.deleteGroup(id)
-        val remaining = repository.getAllGroupsWithPackages()
-        assertEquals(listOf("Games"), remaining.map { it.group.name })
+        repository.deleteGroup(blockId)
+        val remainingBlock = repository.getGroupsWithPackagesByType(FocusAppGroup.LIST_TYPE_BLOCKLIST)
+        assertEquals(listOf("Games"), remainingBlock.map { it.group.name })
+        // Allowlist group untouched
+        assertEquals(
+            listOf("Social Media"),
+            repository.getGroupsWithPackagesByType(FocusAppGroup.LIST_TYPE_ALLOWLIST).map { it.group.name }
+        )
     }
 
     @Test

@@ -32,7 +32,7 @@ import androidx.room3.RoomDatabase
         FocusAppGroup::class,
         FocusAppGroupPackage::class
     ],
-    version = 4,
+    version = 5,
     autoMigrations = [
         AutoMigration(from = 1, to = 2)
     ]

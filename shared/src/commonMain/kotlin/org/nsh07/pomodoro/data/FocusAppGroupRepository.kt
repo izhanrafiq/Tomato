@@ -23,8 +23,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
 interface FocusAppGroupRepository {
-    /** Creates a new group, returning its row id or `-1L` if the name already exists. */
-    suspend fun createGroup(name: String): Long
+    /** Creates a new group scoped to [listType], returning its row id or `-1L` on conflict. */
+    suspend fun createGroup(
+        name: String,
+        listType: String = FocusAppGroup.LIST_TYPE_BLOCKLIST
+    ): Long
 
     /** Renames an existing group. Returns `false` if the target name conflicts or update fails. */
     suspend fun renameGroup(groupId: Long, newName: String): Boolean
@@ -34,6 +37,10 @@ interface FocusAppGroupRepository {
     fun observeAllGroupsWithPackages(): Flow<List<FocusAppGroupWithPackages>>
 
     suspend fun getAllGroupsWithPackages(): List<FocusAppGroupWithPackages>
+
+    fun observeGroupsWithPackagesByType(listType: String): Flow<List<FocusAppGroupWithPackages>>
+
+    suspend fun getGroupsWithPackagesByType(listType: String): List<FocusAppGroupWithPackages>
 
     fun observeGroupWithPackages(groupId: Long): Flow<FocusAppGroupWithPackages?>
 
@@ -51,11 +58,12 @@ class AppFocusAppGroupRepository(
     private val ioDispatcher: CoroutineDispatcher
 ) : FocusAppGroupRepository {
 
-    override suspend fun createGroup(name: String): Long = withContext(ioDispatcher) {
-        val trimmed = name.trim()
-        if (trimmed.isEmpty()) return@withContext -1L
-        dao.insertGroup(FocusAppGroup(name = trimmed))
-    }
+    override suspend fun createGroup(name: String, listType: String): Long =
+        withContext(ioDispatcher) {
+            val trimmed = name.trim()
+            if (trimmed.isEmpty()) return@withContext -1L
+            dao.insertGroup(FocusAppGroup(name = trimmed, listType = listType))
+        }
 
     override suspend fun renameGroup(groupId: Long, newName: String): Boolean =
         withContext(ioDispatcher) {
@@ -81,6 +89,17 @@ class AppFocusAppGroupRepository(
         withContext(ioDispatcher) {
             dao.getAllGroupsWithPackages()
         }
+
+    override fun observeGroupsWithPackagesByType(
+        listType: String
+    ): Flow<List<FocusAppGroupWithPackages>> =
+        dao.observeGroupsWithPackagesByType(listType)
+
+    override suspend fun getGroupsWithPackagesByType(
+        listType: String
+    ): List<FocusAppGroupWithPackages> = withContext(ioDispatcher) {
+        dao.getGroupsWithPackagesByType(listType)
+    }
 
     override fun observeGroupWithPackages(groupId: Long): Flow<FocusAppGroupWithPackages?> =
         dao.observeGroupWithPackages(groupId)

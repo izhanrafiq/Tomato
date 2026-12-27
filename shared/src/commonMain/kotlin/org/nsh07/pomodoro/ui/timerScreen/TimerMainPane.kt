@@ -103,6 +103,8 @@ import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 import org.nsh07.pomodoro.data.Topic
 import org.nsh07.pomodoro.ui.LocalIsPlus
+import org.nsh07.pomodoro.ui.focusGuard.FocusGuardTimerBadge
+import org.nsh07.pomodoro.ui.focusGuard.isFocusGuardSupported
 import org.nsh07.pomodoro.ui.performLongPress
 import org.nsh07.pomodoro.ui.performReject
 import org.nsh07.pomodoro.ui.performToggle
@@ -153,7 +155,8 @@ fun SharedTransitionScope.TimerMainPane(
     onAction: (TimerAction) -> Unit,
     onAddTopic: () -> Unit,
     onOpenTopicSettings: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenFocusGuardSettings: () -> Unit = {}
 ) {
     val isPlus = LocalIsPlus.current
 
@@ -355,6 +358,14 @@ fun SharedTransitionScope.TimerMainPane(
             contentPadding = innerPadding,
             modifier = Modifier.fillMaxSize()
         ) {
+            if (isFocusGuardSupported) {
+                item {
+                    FocusGuardTimerBadge(
+                        onOpenFocusGuardSettings = onOpenFocusGuardSettings,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
+            }
             item {
                 Column(horizontalAlignment = CenterHorizontally) {
                     Box(

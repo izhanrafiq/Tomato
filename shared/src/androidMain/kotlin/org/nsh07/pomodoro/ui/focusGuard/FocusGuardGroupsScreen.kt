@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -63,6 +64,7 @@ import androidx.window.core.layout.WindowSizeClass.Companion.WIDTH_DP_EXPANDED_L
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 import org.nsh07.pomodoro.data.FocusAppGroup
+import org.nsh07.pomodoro.focusGuard.FocusGuardMode
 import org.nsh07.pomodoro.focusGuard.FocusGuardViewModel
 import org.nsh07.pomodoro.ui.mergePaddingValues
 import org.nsh07.pomodoro.ui.theme.CustomColors.detailPaneTopBarColors
@@ -92,7 +94,10 @@ import tomato.shared.generated.resources.focus_guard_group_name
 import tomato.shared.generated.resources.focus_guard_group_name_empty
 import tomato.shared.generated.resources.focus_guard_group_name_exists
 import tomato.shared.generated.resources.focus_guard_group_uninstalled_count
+import tomato.shared.generated.resources.focus_guard_mode_allowlist
+import tomato.shared.generated.resources.focus_guard_mode_blocklist
 import tomato.shared.generated.resources.focus_guard_no_groups
+import tomato.shared.generated.resources.focus_guard_remove_uninstalled
 import tomato.shared.generated.resources.focus_guard_rename
 import tomato.shared.generated.resources.focus_guard_rename_group
 import tomato.shared.generated.resources.focus_guard_save
@@ -106,9 +111,18 @@ fun FocusGuardGroupsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val config by viewModel.config.collectAsStateWithLifecycle()
     val groups by viewModel.groups.collectAsStateWithLifecycle()
     val installedPackageSet by viewModel.installedPackageSet.collectAsStateWithLifecycle()
     val nameError by viewModel.groupNameError.collectAsStateWithLifecycle()
+    val protectedPackages = remember { viewModel.getProtectedPackages() }
+
+    val totalUninstalledCount = remember(groups, installedPackageSet, protectedPackages) {
+        if (installedPackageSet.isEmpty()) 0
+        else groups.sumOf { g ->
+            g.packages.count { it.packageName !in installedPackageSet && it.packageName !in protectedPackages }
+        }
+    }
 
     var showCreateDialog by remember { mutableStateOf(false) }
     var renamingGroup by remember { mutableStateOf<FocusAppGroup?>(null) }
@@ -202,7 +216,17 @@ fun FocusGuardGroupsScreen(
                             fontFamily = LocalAppFonts.current.topBarTitle
                         )
                     },
-                    subtitle = { Text(stringResource(Res.string.focus_guard)) },
+                    subtitle = {
+                        Text(
+                            "${stringResource(Res.string.focus_guard)} · ${
+                                if (config.mode == FocusGuardMode.ALLOWLIST) {
+                                    stringResource(Res.string.focus_guard_mode_allowlist)
+                                } else {
+                                    stringResource(Res.string.focus_guard_mode_blocklist)
+                                }
+                            }"
+                        )
+                    },
                     navigationIcon = {
                         FilledTonalIconButton(
                             onClick = onBack,
@@ -250,6 +274,24 @@ fun FocusGuardGroupsScreen(
             ) {
                 item { Spacer(Modifier.height(8.dp)) }
 
+                if (totalUninstalledCount > 0) {
+                    item {
+                        FilledTonalButton(
+                            onClick = viewModel::removeAllUninstalledPackages,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                        ) {
+                            Text(
+                                stringResource(
+                                    Res.string.focus_guard_remove_uninstalled,
+                                    totalUninstalledCount
+                                )
+                            )
+                        }
+                    }
+                }
+
                 if (groups.isEmpty()) {
                     item {
                         Surface(
@@ -267,10 +309,13 @@ fun FocusGuardGroupsScreen(
                     }
                 } else {
                     itemsIndexed(groups, key = { _, g -> g.group.id }) { index, groupWithPkgs ->
-                        val totalCount = groupWithPkgs.packages.size
-                        val uninstalledCount = remember(groupWithPkgs.packages, installedPackageSet) {
+                        val visiblePackages = remember(groupWithPkgs.packages, protectedPackages) {
+                            groupWithPkgs.packages.filter { it.packageName !in protectedPackages }
+                        }
+                        val totalCount = visiblePackages.size
+                        val uninstalledCount = remember(visiblePackages, installedPackageSet) {
                             if (installedPackageSet.isEmpty()) 0
-                            else groupWithPkgs.packages.count { it.packageName !in installedPackageSet }
+                            else visiblePackages.count { it.packageName !in installedPackageSet }
                         }
 
                         SegmentedListItem(

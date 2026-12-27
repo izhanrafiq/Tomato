@@ -39,6 +39,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme.colorScheme
 import androidx.compose.material3.MaterialTheme.typography
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
@@ -60,9 +61,12 @@ import org.nsh07.pomodoro.ui.theme.SeededTheme
 import org.nsh07.pomodoro.ui.theme.TomatoTheme
 import org.nsh07.pomodoro.ui.timerScreen.viewModel.TimerMode
 import tomato.shared.generated.resources.Res
+import tomato.shared.generated.resources.focus_guard_allow_temp_unlock_action_minutes
 import tomato.shared.generated.resources.focus_guard_block_message
 import tomato.shared.generated.resources.focus_guard_block_message_generic
 import tomato.shared.generated.resources.focus_guard_block_title
+import tomato.shared.generated.resources.focus_guard_deflected_count
+import tomato.shared.generated.resources.focus_guard_deflected_count_one
 import tomato.shared.generated.resources.focus_guard_return_to_focus
 import tomato.shared.generated.resources.shield
 
@@ -70,7 +74,9 @@ class FocusGuardBlockActivity : ComponentActivity() {
 
     private val stateRepository: StateRepository by inject()
     private val installedAppProvider: InstalledAppProvider by inject()
+    private val focusGuardController: FocusGuardController by inject()
 
+    private var blockedPackageState by mutableStateOf<String?>(null)
     private var blockedAppLabelState by mutableStateOf<String?>(null)
 
     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -81,10 +87,13 @@ class FocusGuardBlockActivity : ComponentActivity() {
         updateBlockedPackage(intent)
 
         setContent {
+            val blockedPackage = blockedPackageState
             val blockedAppLabel = blockedAppLabelState
             val settingsState by stateRepository.settingsState.collectAsStateWithLifecycle()
             val timerState by stateRepository.timerState.collectAsStateWithLifecycle()
             val currentTopic by stateRepository.currentTopic.collectAsStateWithLifecycle()
+            val effectiveState by focusGuardController.effectiveState.collectAsStateWithLifecycle()
+            val sessionStats by focusGuardController.sessionStats.collectAsStateWithLifecycle()
 
             val darkTheme = when (settingsState.theme) {
                 "dark" -> true
@@ -147,6 +156,22 @@ class FocusGuardBlockActivity : ComponentActivity() {
                                 textAlign = TextAlign.Center,
                                 color = colorScheme.onSurfaceVariant
                             )
+                            if (sessionStats.deflectedAppsCount > 0) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = if (sessionStats.deflectedAppsCount == 1) {
+                                        stringResource(Res.string.focus_guard_deflected_count_one)
+                                    } else {
+                                        stringResource(
+                                            Res.string.focus_guard_deflected_count,
+                                            sessionStats.deflectedAppsCount
+                                        )
+                                    },
+                                    style = typography.labelLarge,
+                                    color = colorScheme.tertiary,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                             Spacer(Modifier.height(24.dp))
                             Text(
                                 text = timerState.timeStr,
@@ -166,6 +191,31 @@ class FocusGuardBlockActivity : ComponentActivity() {
                                     style = typography.titleMedium
                                 )
                             }
+                            if (effectiveState.allowTempUnlock && blockedPackage != null) {
+                                val durationMinutes = effectiveState.tempUnlockDurationMinutes
+                                Spacer(Modifier.height(12.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        focusGuardController.grantTempUnlock(
+                                            blockedPackage,
+                                            effectiveState.tempUnlockDurationMs
+                                        )
+                                        finish()
+                                    },
+                                    shapes = ButtonDefaults.shapes(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            Res.string.focus_guard_allow_temp_unlock_action_minutes,
+                                            durationMinutes
+                                        ),
+                                        style = typography.labelLarge
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -181,6 +231,7 @@ class FocusGuardBlockActivity : ComponentActivity() {
 
     private fun updateBlockedPackage(intent: Intent?) {
         val blockedPackage = intent?.getStringExtra(EXTRA_BLOCKED_PACKAGE)
+        blockedPackageState = blockedPackage
         blockedAppLabelState = blockedPackage?.let { installedAppProvider.getAppLabelOrNull(it) }
     }
 

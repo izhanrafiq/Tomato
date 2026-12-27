@@ -49,6 +49,14 @@ interface FocusAppGroupDao {
     suspend fun getAllGroupsWithPackages(): List<FocusAppGroupWithPackages>
 
     @Transaction
+    @Query("SELECT * FROM focus_app_group WHERE listType = :listType ORDER BY name COLLATE NOCASE ASC")
+    fun observeGroupsWithPackagesByType(listType: String): Flow<List<FocusAppGroupWithPackages>>
+
+    @Transaction
+    @Query("SELECT * FROM focus_app_group WHERE listType = :listType ORDER BY name COLLATE NOCASE ASC")
+    suspend fun getGroupsWithPackagesByType(listType: String): List<FocusAppGroupWithPackages>
+
+    @Transaction
     @Query("SELECT * FROM focus_app_group WHERE id = :groupId")
     fun observeGroupWithPackages(groupId: Long): Flow<FocusAppGroupWithPackages?>
 

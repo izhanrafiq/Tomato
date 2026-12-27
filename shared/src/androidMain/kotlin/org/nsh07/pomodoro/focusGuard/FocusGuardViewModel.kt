@@ -21,10 +21,13 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -32,11 +35,14 @@ import kotlinx.coroutines.launch
 import org.nsh07.pomodoro.data.FocusAppGroupRepository
 import org.nsh07.pomodoro.data.FocusAppGroupWithPackages
 import org.nsh07.pomodoro.data.StateRepository
+import org.nsh07.pomodoro.data.Topic
+import org.nsh07.pomodoro.data.TopicRepository
 import org.nsh07.pomodoro.ui.timerScreen.viewModel.TimerMode
 
 class FocusGuardViewModel(
     private val context: Context,
     private val groupRepository: FocusAppGroupRepository,
+    private val topicRepository: TopicRepository,
     private val installedAppProvider: InstalledAppProvider,
     private val focusGuardController: FocusGuardController,
     private val stateRepository: StateRepository
@@ -44,9 +50,21 @@ class FocusGuardViewModel(
 
     val config: StateFlow<FocusGuardConfig> = focusGuardController.config
     val effectiveState: StateFlow<FocusGuardEffectiveState> = focusGuardController.effectiveState
+    val sessionStats: StateFlow<FocusGuardSessionStats> = focusGuardController.sessionStats
 
-    val groups: StateFlow<List<FocusAppGroupWithPackages>> = groupRepository
-        .observeAllGroupsWithPackages()
+    val currentTopicId: StateFlow<Long> = stateRepository.currentTopicId
+
+    val topics: StateFlow<List<Topic>> = topicRepository
+        .getAllTopics()
+        .map { list -> list.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }) }
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val groups: StateFlow<List<FocusAppGroupWithPackages>> = config
+        .map { it.mode.name }
+        .distinctUntilChanged()
+        .flatMapLatest { listType -> groupRepository.observeGroupsWithPackagesByType(listType) }
         .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -56,6 +74,10 @@ class FocusGuardViewModel(
     val installedPackageSet: StateFlow<Set<String>> = _installedApps
         .map { list -> list.mapTo(mutableSetOf()) { it.packageName } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val installedAppLabels: StateFlow<Map<String, String>> = _installedApps
+        .map { list -> list.associate { it.packageName to it.label } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     private val _appsLoading = MutableStateFlow(false)
     val appsLoading: StateFlow<Boolean> = _appsLoading.asStateFlow()
@@ -121,15 +143,97 @@ class FocusGuardViewModel(
         }
     }
 
+    fun setMode(mode: FocusGuardMode) {
+        viewModelScope.launch {
+            focusGuardController.updateConfig { it.copy(mode = mode) }
+        }
+    }
+
+    fun setAllowTempUnlock(enabled: Boolean) {
+        viewModelScope.launch {
+            focusGuardController.updateConfig { it.copy(allowTempUnlock = enabled) }
+        }
+    }
+
+    fun setTempUnlockDurationMinutes(minutes: Int) {
+        val clamped = FocusGuardConfig.clampTempUnlockMinutes(minutes)
+        viewModelScope.launch {
+            focusGuardController.updateConfig { it.copy(tempUnlockDurationMinutes = clamped) }
+        }
+    }
+
+    fun revokeTempUnlock(packageName: String) {
+        focusGuardController.revokeTempUnlock(packageName)
+    }
+
+    fun clearAllTempUnlocks() {
+        focusGuardController.clearAllTempUnlocks()
+    }
+
+    fun setTopicGroupOverride(
+        topicId: Long,
+        groupIds: Set<Long>?,
+        mode: FocusGuardMode = config.value.mode
+    ) {
+        viewModelScope.launch {
+            focusGuardController.setTopicGroupOverride(topicId, groupIds, mode)
+        }
+    }
+
+    fun clearSessionStats() {
+        focusGuardController.clearSessionStats()
+    }
+
+    fun resolveAppLabel(packageName: String): String =
+        installedAppProvider.getAppLabelOrNull(packageName) ?: packageName
+
+    fun getProtectedPackages(): Set<String> = focusGuardController.getProtectedPackages()
+
+    fun removeAllUninstalledPackages() {
+        val installed = installedPackageSet.value
+        if (installed.isEmpty()) return
+        viewModelScope.launch {
+            val modeGroups = groupRepository.getGroupsWithPackagesByType(config.value.mode.name)
+            var changed = false
+            for (groupWithPkgs in modeGroups) {
+                val kept = groupWithPkgs.packageNames.filterTo(mutableSetOf()) { it in installed }
+                if (kept.size != groupWithPkgs.packages.size) {
+                    groupRepository.replacePackagesForGroup(groupWithPkgs.group.id, kept)
+                    changed = true
+                }
+            }
+            if (changed) {
+                val timerState = stateRepository.timerState.value
+                focusGuardController.syncTimerState(
+                    timerRunning = timerState.timerRunning,
+                    timerMode = timerState.timerMode
+                )
+            }
+        }
+    }
+
     fun toggleGroupActive(groupId: Long) {
         viewModelScope.launch {
             focusGuardController.updateConfig { current ->
-                val updated = if (groupId in current.activeGroupIds) {
-                    current.activeGroupIds - groupId
-                } else {
-                    current.activeGroupIds + groupId
+                when (current.mode) {
+                    FocusGuardMode.BLOCKLIST -> {
+                        val updated = if (groupId in current.activeGroupIds) {
+                            current.activeGroupIds - groupId
+                        } else {
+                            current.activeGroupIds + groupId
+                        }
+                        current.copy(activeGroupIds = updated)
+                    }
+
+                    FocusGuardMode.ALLOWLIST -> {
+                        val updated = if (groupId in current.activeAllowlistGroupIds) {
+                            current.activeAllowlistGroupIds - groupId
+                        } else {
+                            current.activeAllowlistGroupIds + groupId
+                        }
+                        current.copy(activeAllowlistGroupIds = updated)
+                    }
                 }
-                current.copy(activeGroupIds = updated)
             }
         }
     }
@@ -145,7 +249,7 @@ class FocusGuardViewModel(
             return
         }
         viewModelScope.launch {
-            val id = groupRepository.createGroup(trimmed)
+            val id = groupRepository.createGroup(trimmed, listType = config.value.mode.name)
             if (id == -1L) {
                 _groupNameError.value = GroupNameError.DUPLICATE
             } else {
@@ -180,8 +284,10 @@ class FocusGuardViewModel(
     }
 
     fun replaceGroupPackages(groupId: Long, packageNames: Set<String>) {
+        val protected = focusGuardController.getProtectedPackages()
+        val sanitized = packageNames - protected
         viewModelScope.launch {
-            groupRepository.replacePackagesForGroup(groupId, packageNames)
+            groupRepository.replacePackagesForGroup(groupId, sanitized)
             val timerState = stateRepository.timerState.value
             focusGuardController.syncTimerState(
                 timerRunning = timerState.timerRunning,

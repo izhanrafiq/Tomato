@@ -17,14 +17,15 @@
 
 package org.nsh07.pomodoro.focusGuard
 
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 
 /**
- * Selectively dismisses notifications from apps in active Focus Guard App Groups during a running
- * Focus session.
+ * Selectively dismisses notifications from apps blocked by Focus Guard during a running Focus
+ * session (respecting both Blocklist and Allowlist modes, safety allowlist, and temporary unlocks).
  *
  * Privacy guarantee: inspects only `sbn.packageName` and `sbn.key`. Never reads, stores, or
  * transmits notification extras, titles, or text content.
@@ -62,24 +63,27 @@ class FocusGuardNotificationListenerService : NotificationListenerService(), Koi
         val key = sbn.key ?: return
 
         val effective = FocusGuardSnapshotStore.load(this)
-        if (!effective.isFocusSessionEnforced || !effective.shouldSuppressNotifications) return
-        if (pkg !in effective.targetPackages) return
-        if (safetyAllowlist.isProtected(pkg)) return
+        val now = SystemClock.elapsedRealtime()
+        val protected = safetyAllowlist.getProtectedPackages()
+        if (!effective.shouldSuppressNotificationForPackage(pkg, protected, now)) return
 
         runCatching { cancelNotification(key) }
+            .onSuccess { controller.recordNotificationDismissed(pkg) }
     }
 
     private fun dismissMatchingActiveNotifications() {
         val effective = FocusGuardSnapshotStore.load(this)
         if (!effective.isFocusSessionEnforced || !effective.shouldSuppressNotifications) return
+        val now = SystemClock.elapsedRealtime()
         val protected = safetyAllowlist.getProtectedPackages()
         val current = runCatching { activeNotifications }.getOrNull() ?: return
 
         for (sbn in current) {
             val pkg = sbn.packageName ?: continue
             val key = sbn.key ?: continue
-            if (pkg in effective.targetPackages && pkg !in protected) {
+            if (effective.shouldSuppressNotificationForPackage(pkg, protected, now)) {
                 runCatching { cancelNotification(key) }
+                    .onSuccess { controller.recordNotificationDismissed(pkg) }
             }
         }
     }

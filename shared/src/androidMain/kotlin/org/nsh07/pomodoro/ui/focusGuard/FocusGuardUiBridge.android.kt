@@ -17,30 +17,55 @@
 
 package org.nsh07.pomodoro.ui.focusGuard
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme.colorScheme
+import androidx.compose.material3.MaterialTheme.shapes
+import androidx.compose.material3.MaterialTheme.typography
 import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
+import org.nsh07.pomodoro.focusGuard.FocusGuardMode
+import org.nsh07.pomodoro.focusGuard.FocusGuardPolicyResolver
 import org.nsh07.pomodoro.focusGuard.FocusGuardViewModel
 import org.nsh07.pomodoro.ui.performToggle
 import org.nsh07.pomodoro.ui.theme.CustomColors.listItemColors
@@ -51,15 +76,27 @@ import tomato.shared.generated.resources.arrow_forward_big
 import tomato.shared.generated.resources.check
 import tomato.shared.generated.resources.clear
 import tomato.shared.generated.resources.focus_guard
+import tomato.shared.generated.resources.focus_guard_active_passes_title
+import tomato.shared.generated.resources.focus_guard_badge_active
+import tomato.shared.generated.resources.focus_guard_badge_active_deflected
+import tomato.shared.generated.resources.focus_guard_badge_armed
+import tomato.shared.generated.resources.focus_guard_badge_permission_needed
 import tomato.shared.generated.resources.focus_guard_block_apps
 import tomato.shared.generated.resources.focus_guard_block_apps_desc
+import tomato.shared.generated.resources.focus_guard_clear_all_passes
+import tomato.shared.generated.resources.focus_guard_close
 import tomato.shared.generated.resources.focus_guard_configure
 import tomato.shared.generated.resources.focus_guard_desc
+import tomato.shared.generated.resources.focus_guard_mode_allowlist
+import tomato.shared.generated.resources.focus_guard_mode_blocklist
+import tomato.shared.generated.resources.focus_guard_reblock
 import tomato.shared.generated.resources.focus_guard_session_summary_active
 import tomato.shared.generated.resources.focus_guard_session_summary_active_one
 import tomato.shared.generated.resources.focus_guard_session_summary_inactive
+import tomato.shared.generated.resources.focus_guard_show_more_passes
 import tomato.shared.generated.resources.focus_guard_suppress_notifications
 import tomato.shared.generated.resources.focus_guard_suppress_notifications_desc
+import tomato.shared.generated.resources.focus_guard_temp_unlock_status
 import tomato.shared.generated.resources.shield
 
 actual val isFocusGuardSupported: Boolean = true
@@ -154,10 +191,17 @@ actual fun FocusGuardSessionSection(
     val haptic = LocalHapticFeedback.current
     val config by viewModel.config.collectAsStateWithLifecycle()
     val groups by viewModel.groups.collectAsStateWithLifecycle()
+    val currentTopicId by viewModel.currentTopicId.collectAsStateWithLifecycle()
 
-    val validActiveCount = remember(config.activeGroupIds, groups) {
+    val validActiveCount = remember(config, groups, currentTopicId) {
         val existingIds = groups.mapTo(mutableSetOf()) { it.group.id }
-        config.activeGroupIds.count { it in existingIds }
+        config.effectiveGroupIdsFor(currentTopicId).count { it in existingIds }
+    }
+
+    val modeLabel = if (config.mode == FocusGuardMode.ALLOWLIST) {
+        stringResource(Res.string.focus_guard_mode_allowlist)
+    } else {
+        stringResource(Res.string.focus_guard_mode_blocklist)
     }
 
     val summary = when {
@@ -165,10 +209,10 @@ actual fun FocusGuardSessionSection(
             stringResource(Res.string.focus_guard_session_summary_inactive)
 
         validActiveCount == 1 ->
-            stringResource(Res.string.focus_guard_session_summary_active_one)
+            "${stringResource(Res.string.focus_guard_session_summary_active_one)} · $modeLabel"
 
         else ->
-            stringResource(Res.string.focus_guard_session_summary_active, validActiveCount)
+            "${stringResource(Res.string.focus_guard_session_summary_active, validActiveCount)} · $modeLabel"
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = modifier) {
@@ -241,6 +285,236 @@ actual fun FocusGuardSessionSection(
                 shapes = segmentedListItemShapes(2, 3),
                 colors = listItemColors
             ) { Text(stringResource(Res.string.focus_guard_suppress_notifications)) }
+        }
+    }
+}
+
+@Composable
+actual fun FocusGuardTimerBadge(
+    onOpenFocusGuardSettings: () -> Unit,
+    modifier: Modifier
+) {
+    val viewModel: FocusGuardViewModel = koinViewModel()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val config by viewModel.config.collectAsStateWithLifecycle()
+    val groups by viewModel.groups.collectAsStateWithLifecycle()
+    val currentTopicId by viewModel.currentTopicId.collectAsStateWithLifecycle()
+    val installedPackageSet by viewModel.installedPackageSet.collectAsStateWithLifecycle()
+    val effectiveState by viewModel.effectiveState.collectAsStateWithLifecycle()
+    val sessionStats by viewModel.sessionStats.collectAsStateWithLifecycle()
+    val permissionStatus by viewModel.permissionStatus.collectAsStateWithLifecycle()
+    val installedAppLabels by viewModel.installedAppLabels.collectAsStateWithLifecycle()
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    if (!config.enabled) return
+
+    val protectedPackages = remember(config.enabled, installedPackageSet) {
+        viewModel.getProtectedPackages()
+    }
+    val isArmed = remember(config, groups, currentTopicId, installedPackageSet, protectedPackages) {
+        FocusGuardPolicyResolver.isArmed(
+            config = config,
+            groups = groups,
+            topicId = currentTopicId,
+            installedPackages = installedPackageSet,
+            safetyExcludedPackages = protectedPackages
+        )
+    }
+
+    // Do not show "Armed" if nothing would actually be blocked/silenced in the current mode
+    if (!effectiveState.isFocusSessionEnforced && !isArmed) return
+
+    var nowElapsedMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    val hasConfiguredUnlocks = effectiveState.isFocusSessionEnforced &&
+        effectiveState.tempUnlockedUntilElapsedMs.isNotEmpty()
+
+    LaunchedEffect(hasConfiguredUnlocks) {
+        if (!hasConfiguredUnlocks) return@LaunchedEffect
+        while (true) {
+            nowElapsedMs = SystemClock.elapsedRealtime()
+            delay(1_000L)
+        }
+    }
+
+    val activeUnlocks = if (effectiveState.isFocusSessionEnforced) {
+        effectiveState.activeTempUnlockedPackages(nowElapsedMs)
+    } else {
+        emptyList()
+    }
+
+    var showAllPassesDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(activeUnlocks.isEmpty()) {
+        if (activeUnlocks.isEmpty()) showAllPassesDialog = false
+    }
+
+    if (showAllPassesDialog && activeUnlocks.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showAllPassesDialog = false },
+            title = { Text(stringResource(Res.string.focus_guard_active_passes_title)) },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    activeUnlocks.forEach { pkg ->
+                        val appLabel = installedAppLabels[pkg] ?: pkg
+                        val elapsedMs = effectiveState.tempUnlockElapsedMs(pkg, nowElapsedMs) ?: 0L
+                        val totalMs = effectiveState.tempUnlockTotalMs(pkg, nowElapsedMs)
+                            ?: effectiveState.tempUnlockDurationMs
+                        val timeText = FocusGuardPolicyResolver.formatElapsedAndTotal(elapsedMs, totalMs)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    Res.string.focus_guard_temp_unlock_status,
+                                    appLabel,
+                                    timeText
+                                ),
+                                style = typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            TextButton(onClick = { viewModel.revokeTempUnlock(pkg) }) {
+                                Text(stringResource(Res.string.focus_guard_reblock))
+                            }
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAllPassesDialog = false }) {
+                    Text(stringResource(Res.string.focus_guard_close))
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.clearAllTempUnlocks()
+                        showAllPassesDialog = false
+                    }
+                ) {
+                    Text(stringResource(Res.string.focus_guard_clear_all_passes))
+                }
+            }
+        )
+    }
+
+    val missingPermission = (config.blockApps && !permissionStatus.accessibilityEnabled) ||
+        (config.suppressNotifications && !permissionStatus.notificationListenerEnabled)
+
+    val label = when {
+        missingPermission ->
+            stringResource(Res.string.focus_guard_badge_permission_needed)
+
+        effectiveState.isFocusSessionEnforced && sessionStats.deflectedAppsCount > 0 ->
+            stringResource(
+                Res.string.focus_guard_badge_active_deflected,
+                sessionStats.deflectedAppsCount
+            )
+
+        effectiveState.isFocusSessionEnforced ->
+            stringResource(Res.string.focus_guard_badge_active)
+
+        else ->
+            stringResource(Res.string.focus_guard_badge_armed)
+    }
+
+    val containerColor = when {
+        missingPermission -> colorScheme.errorContainer
+        effectiveState.isFocusSessionEnforced -> colorScheme.primaryContainer
+        else -> colorScheme.surfaceContainerHigh
+    }
+    val contentColor = when {
+        missingPermission -> colorScheme.onErrorContainer
+        effectiveState.isFocusSessionEnforced -> colorScheme.onPrimaryContainer
+        else -> colorScheme.onSurfaceVariant
+    }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier
+    ) {
+        AssistChip(
+            onClick = onOpenFocusGuardSettings,
+            leadingIcon = {
+                Icon(
+                    painterResource(Res.drawable.shield),
+                    contentDescription = null,
+                    modifier = Modifier.size(AssistChipDefaults.IconSize)
+                )
+            },
+            label = {
+                Text(
+                    text = label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            colors = AssistChipDefaults.assistChipColors(
+                containerColor = containerColor,
+                labelColor = contentColor,
+                leadingIconContentColor = contentColor
+            ),
+            border = null
+        )
+
+        if (activeUnlocks.isNotEmpty()) {
+            val firstPkg = activeUnlocks.first()
+            val extraCount = activeUnlocks.size - 1
+            val appLabel = installedAppLabels[firstPkg] ?: firstPkg
+            val elapsedMs = effectiveState.tempUnlockElapsedMs(firstPkg, nowElapsedMs) ?: 0L
+            val totalMs = effectiveState.tempUnlockTotalMs(firstPkg, nowElapsedMs)
+                ?: effectiveState.tempUnlockDurationMs
+            val timeText = FocusGuardPolicyResolver.formatElapsedAndTotal(elapsedMs, totalMs)
+
+            Surface(
+                shape = shapes.large,
+                color = colorScheme.secondaryContainer,
+                contentColor = colorScheme.onSecondaryContainer,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
+                ) {
+                    Text(
+                        text = stringResource(
+                            Res.string.focus_guard_temp_unlock_status,
+                            appLabel,
+                            timeText
+                        ),
+                        style = typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    TextButton(onClick = { viewModel.revokeTempUnlock(firstPkg) }) {
+                        Text(stringResource(Res.string.focus_guard_reblock))
+                    }
+                    if (extraCount > 0) {
+                        TextButton(onClick = { showAllPassesDialog = true }) {
+                            Text(stringResource(Res.string.focus_guard_show_more_passes, extraCount))
+                        }
+                    }
+                }
+            }
         }
     }
 }

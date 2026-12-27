@@ -55,6 +55,16 @@ expect fun FocusGuardSessionSection(
 )
 
 /**
+ * Android-only live Focus Guard status pill shown on the Timer screen when enabled.
+ * Renders nothing when disabled or on Desktop.
+ */
+@Composable
+expect fun FocusGuardTimerBadge(
+    onOpenFocusGuardSettings: () -> Unit,
+    modifier: Modifier = Modifier
+)
+
+/**
  * Platform guard indicating whether Focus Guard UI should be shown.
  */
 expect val isFocusGuardSupported: Boolean

@@ -101,8 +101,9 @@ fun FocusGuardAppPickerScreen(
     val appsLoading by viewModel.appsLoading.collectAsStateWithLifecycle()
 
     val currentGroup = remember(groups, groupId) { groups.find { it.group.id == groupId } }
-    val initialSelected = remember(currentGroup?.group?.id) {
-        currentGroup?.packageNames ?: emptySet()
+    val protectedPackages = remember { viewModel.getProtectedPackages() }
+    val initialSelected = remember(currentGroup?.group?.id, protectedPackages) {
+        (currentGroup?.packageNames ?: emptySet()) - protectedPackages
     }
 
     var selectedPackages by remember(groupId, initialSelected) { mutableStateOf(initialSelected) }
@@ -112,13 +113,14 @@ fun FocusGuardAppPickerScreen(
         if (installedApps.isEmpty()) viewModel.refreshInstalledApps()
     }
 
-    val allEntries = remember(installedApps, initialSelected) {
-        val installedByPkg = installedApps.associateBy { it.packageName }
+    val allEntries = remember(installedApps, initialSelected, protectedPackages) {
+        val visibleInstalled = installedApps.filter { it.packageName !in protectedPackages }
+        val installedByPkg = visibleInstalled.associateBy { it.packageName }
         val uninstalled = initialSelected
-            .filter { it !in installedByPkg }
+            .filter { it !in installedByPkg && it !in protectedPackages }
             .map { InstalledAppInfo(packageName = it, label = it, isInstalled = false) }
             .sortedBy { it.packageName.lowercase() }
-        uninstalled + installedApps
+        uninstalled + visibleInstalled
     }
 
     val filteredEntries = remember(allEntries, searchQuery) {
