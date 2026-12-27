@@ -251,6 +251,79 @@ class MigrationTest {
             )
         }
     }
+
+    @Test
+    fun `migrating 3 to 4 matches the exported schema and preserves existing data`(): Unit =
+        runBlocking {
+            helper.createDatabase(3).use { db ->
+                db.execSQL(
+                    """
+                    INSERT INTO topic
+                        (id, name, color, shape, focusTime, shortBreakTime, longBreakTime, sessionLength,
+                         autostartNextSession, dndEnabled)
+                    VALUES (1, 'Default', 0, 'COOKIE_7_SIDED', 1500000, 300000, 900000, 4, 0, 0)
+                    """
+                )
+            }
+
+            helper.runMigrationsAndValidate(4, listOf(MIGRATION_3_4)).use { db ->
+                assertEquals(1L, db.selectLong("SELECT COUNT(*) FROM topic"))
+                db.execSQL("PRAGMA foreign_keys = ON")
+                db.execSQL("INSERT INTO focus_app_group (id, name) VALUES (1, 'Social')")
+                db.execSQL(
+                    "INSERT INTO focus_app_group_package (groupId, packageName) VALUES (1, 'com.example.app')"
+                )
+                assertEquals(1L, db.selectLong("SELECT COUNT(*) FROM focus_app_group_package"))
+
+                db.execSQL("DELETE FROM focus_app_group WHERE id = 1")
+                assertEquals(0L, db.selectLong("SELECT COUNT(*) FROM focus_app_group_package"))
+            }
+        }
+
+    @Test
+    fun `migrating 1 to 4 matches the exported schema`(): Unit = runBlocking {
+        helper.createDatabase(1).close()
+        helper.runMigrationsAndValidate(4, listOf(MIGRATION_2_3, MIGRATION_3_4)).close()
+    }
+
+    @Test
+    fun `migrating 4 to 5 separates app groups by listType and preserves packages`(): Unit =
+        runBlocking {
+            helper.createDatabase(4).use { db ->
+                db.execSQL("INSERT INTO focus_app_group (id, name) VALUES (1, 'Social')")
+                db.execSQL(
+                    "INSERT INTO focus_app_group_package (groupId, packageName) VALUES (1, 'com.example.social')"
+                )
+            }
+
+            helper.runMigrationsAndValidate(5, listOf(MIGRATION_4_5)).use { db ->
+                val row = db.selectRow("SELECT id, name, listType FROM focus_app_group WHERE id = 1")
+                assertContentEquals(listOf(1L, "Social", FocusAppGroup.LIST_TYPE_BLOCKLIST), row)
+                assertEquals(1L, db.selectLong("SELECT COUNT(*) FROM focus_app_group_package"))
+
+                // Same name allowed under ALLOWLIST, rejected under BLOCKLIST
+                assertFalse(
+                    runCatching {
+                        db.execSQL(
+                            "INSERT INTO focus_app_group (name, listType) VALUES ('Social', 'ALLOWLIST')"
+                        )
+                    }.isFailure
+                )
+                assertTrue(
+                    runCatching {
+                        db.execSQL(
+                            "INSERT INTO focus_app_group (name, listType) VALUES ('social', 'BLOCKLIST')"
+                        )
+                    }.isFailure
+                )
+            }
+        }
+
+    @Test
+    fun `migrating 1 to 5 matches the exported schema`(): Unit = runBlocking {
+        helper.createDatabase(1).close()
+        helper.runMigrationsAndValidate(5, listOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)).close()
+    }
 }
 
 private fun SQLiteConnection.selectLong(sql: String): Long =

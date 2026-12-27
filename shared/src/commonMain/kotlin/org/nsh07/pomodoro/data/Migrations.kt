@@ -98,3 +98,93 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
         connection.execSQL("DELETE FROM boolean_preference WHERE key IN ('autostart_next_session', 'dnd_enabled')")
     }
 }
+
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `focus_app_group` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `name` TEXT NOT NULL COLLATE NOCASE
+            )
+            """.trimIndent()
+        )
+        connection.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_focus_app_group_name` ON `focus_app_group` (`name`)"
+        )
+        connection.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `focus_app_group_package` (
+                `groupId` INTEGER NOT NULL,
+                `packageName` TEXT NOT NULL,
+                PRIMARY KEY(`groupId`, `packageName`),
+                FOREIGN KEY(`groupId`) REFERENCES `focus_app_group`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+            """.trimIndent()
+        )
+        connection.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_focus_app_group_package_groupId` ON `focus_app_group_package` (`groupId`)"
+        )
+    }
+}
+
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `new_focus_app_group` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `name` TEXT NOT NULL COLLATE NOCASE,
+                `listType` TEXT NOT NULL DEFAULT 'BLOCKLIST'
+            )
+            """.trimIndent()
+        )
+        connection.execSQL(
+            """
+            INSERT INTO `new_focus_app_group` (`id`, `name`, `listType`)
+            SELECT `id`, `name`, 'BLOCKLIST' FROM `focus_app_group`
+            """.trimIndent()
+        )
+        connection.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `backup_focus_app_group_package` (
+                `groupId` INTEGER NOT NULL,
+                `packageName` TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        connection.execSQL(
+            """
+            INSERT INTO `backup_focus_app_group_package` (`groupId`, `packageName`)
+            SELECT `groupId`, `packageName` FROM `focus_app_group_package`
+            """.trimIndent()
+        )
+
+        connection.execSQL("DROP TABLE `focus_app_group_package`")
+        connection.execSQL("DROP TABLE `focus_app_group`")
+        connection.execSQL("ALTER TABLE `new_focus_app_group` RENAME TO `focus_app_group`")
+        connection.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_focus_app_group_name_listType` ON `focus_app_group` (`name`, `listType`)"
+        )
+        connection.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `focus_app_group_package` (
+                `groupId` INTEGER NOT NULL,
+                `packageName` TEXT NOT NULL,
+                PRIMARY KEY(`groupId`, `packageName`),
+                FOREIGN KEY(`groupId`) REFERENCES `focus_app_group`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+            """.trimIndent()
+        )
+        connection.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_focus_app_group_package_groupId` ON `focus_app_group_package` (`groupId`)"
+        )
+        connection.execSQL(
+            """
+            INSERT OR IGNORE INTO `focus_app_group_package` (`groupId`, `packageName`)
+            SELECT `groupId`, `packageName` FROM `backup_focus_app_group_package`
+            """.trimIndent()
+        )
+        connection.execSQL("DROP TABLE `backup_focus_app_group_package`")
+    }
+}
