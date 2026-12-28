@@ -99,8 +99,6 @@ import tomato.shared.generated.resources.cancel
 import tomato.shared.generated.resources.check
 import tomato.shared.generated.resources.clear
 import tomato.shared.generated.resources.focus_guard
-import tomato.shared.generated.resources.focus_guard_accessibility_desc
-import tomato.shared.generated.resources.focus_guard_accessibility_title
 import tomato.shared.generated.resources.focus_guard_active_groups_allowlist
 import tomato.shared.generated.resources.focus_guard_active_groups_blocklist
 import tomato.shared.generated.resources.focus_guard_active_groups_desc
@@ -134,12 +132,15 @@ import tomato.shared.generated.resources.focus_guard_mode_blocklist_desc
 import tomato.shared.generated.resources.focus_guard_no_groups
 import tomato.shared.generated.resources.focus_guard_notification_listener_desc
 import tomato.shared.generated.resources.focus_guard_notification_listener_title
-import tomato.shared.generated.resources.focus_guard_permission_accessibility_rationale
+import tomato.shared.generated.resources.focus_guard_overlay_desc
+import tomato.shared.generated.resources.focus_guard_overlay_title
 import tomato.shared.generated.resources.focus_guard_permission_battery_rationale
 import tomato.shared.generated.resources.focus_guard_permission_dialog_open
 import tomato.shared.generated.resources.focus_guard_permission_enabled
 import tomato.shared.generated.resources.focus_guard_permission_needed
 import tomato.shared.generated.resources.focus_guard_permission_notification_rationale
+import tomato.shared.generated.resources.focus_guard_permission_overlay_rationale
+import tomato.shared.generated.resources.focus_guard_permission_usage_access_rationale
 import tomato.shared.generated.resources.focus_guard_permissions
 import tomato.shared.generated.resources.focus_guard_post_delivery_note
 import tomato.shared.generated.resources.focus_guard_privacy_note
@@ -157,13 +158,15 @@ import tomato.shared.generated.resources.focus_guard_topic_presets
 import tomato.shared.generated.resources.focus_guard_topic_presets_desc
 import tomato.shared.generated.resources.focus_guard_topic_use_global
 import tomato.shared.generated.resources.focus_guard_topic_using_global
+import tomato.shared.generated.resources.focus_guard_usage_access_desc
+import tomato.shared.generated.resources.focus_guard_usage_access_title
 import tomato.shared.generated.resources.folder
 import tomato.shared.generated.resources.info
 import tomato.shared.generated.resources.settings
 import tomato.shared.generated.resources.shield
 
 private enum class PermissionRationaleDialog {
-    ACCESSIBILITY, NOTIFICATION_LISTENER, BATTERY
+    USAGE_ACCESS, OVERLAY, NOTIFICATION_LISTENER, BATTERY
 }
 
 @Composable
@@ -206,8 +209,11 @@ fun FocusGuardSettingsScreen(
 
     activeRationale?.let { dialogType ->
         val title = when (dialogType) {
-            PermissionRationaleDialog.ACCESSIBILITY ->
-                stringResource(Res.string.focus_guard_accessibility_title)
+            PermissionRationaleDialog.USAGE_ACCESS ->
+                stringResource(Res.string.focus_guard_usage_access_title)
+
+            PermissionRationaleDialog.OVERLAY ->
+                stringResource(Res.string.focus_guard_overlay_title)
 
             PermissionRationaleDialog.NOTIFICATION_LISTENER ->
                 stringResource(Res.string.focus_guard_notification_listener_title)
@@ -216,8 +222,11 @@ fun FocusGuardSettingsScreen(
                 stringResource(Res.string.focus_guard_battery_title)
         }
         val body = when (dialogType) {
-            PermissionRationaleDialog.ACCESSIBILITY ->
-                stringResource(Res.string.focus_guard_permission_accessibility_rationale)
+            PermissionRationaleDialog.USAGE_ACCESS ->
+                stringResource(Res.string.focus_guard_permission_usage_access_rationale)
+
+            PermissionRationaleDialog.OVERLAY ->
+                stringResource(Res.string.focus_guard_permission_overlay_rationale)
 
             PermissionRationaleDialog.NOTIFICATION_LISTENER ->
                 stringResource(Res.string.focus_guard_permission_notification_rationale)
@@ -231,7 +240,7 @@ fun FocusGuardSettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(body, style = typography.bodyMedium)
-                    if (dialogType != PermissionRationaleDialog.BATTERY) {
+                    if (dialogType == PermissionRationaleDialog.NOTIFICATION_LISTENER) {
                         Text(
                             stringResource(Res.string.focus_guard_restricted_notice),
                             style = typography.bodySmall,
@@ -250,8 +259,11 @@ fun FocusGuardSettingsScreen(
                     onClick = {
                         activeRationale = null
                         when (dialogType) {
-                            PermissionRationaleDialog.ACCESSIBILITY ->
-                                FocusGuardPermissions.openAccessibilitySettings(context)
+                            PermissionRationaleDialog.USAGE_ACCESS ->
+                                FocusGuardPermissions.openUsageAccessSettings(context)
+
+                            PermissionRationaleDialog.OVERLAY ->
+                                FocusGuardPermissions.openOverlaySettings(context)
 
                             PermissionRationaleDialog.NOTIFICATION_LISTENER ->
                                 FocusGuardPermissions.openNotificationListenerSettings(context)
@@ -831,13 +843,24 @@ fun FocusGuardSettingsScreen(
                 }
                 item {
                     PermissionStatusItem(
-                        title = stringResource(Res.string.focus_guard_accessibility_title),
-                        description = stringResource(Res.string.focus_guard_accessibility_desc),
-                        granted = permissionStatus.accessibilityEnabled,
+                        title = stringResource(Res.string.focus_guard_usage_access_title),
+                        description = stringResource(Res.string.focus_guard_usage_access_desc),
+                        granted = permissionStatus.usageAccessEnabled,
                         icon = { Icon(painterResource(Res.drawable.shield), null) },
                         index = 0,
-                        count = 3,
-                        onClick = { activeRationale = PermissionRationaleDialog.ACCESSIBILITY }
+                        count = 4,
+                        onClick = { activeRationale = PermissionRationaleDialog.USAGE_ACCESS }
+                    )
+                }
+                item {
+                    PermissionStatusItem(
+                        title = stringResource(Res.string.focus_guard_overlay_title),
+                        description = stringResource(Res.string.focus_guard_overlay_desc),
+                        granted = permissionStatus.overlayEnabled,
+                        icon = { Icon(painterResource(Res.drawable.shield), null) },
+                        index = 1,
+                        count = 4,
+                        onClick = { activeRationale = PermissionRationaleDialog.OVERLAY }
                     )
                 }
                 item {
@@ -846,8 +869,8 @@ fun FocusGuardSettingsScreen(
                         description = stringResource(Res.string.focus_guard_notification_listener_desc),
                         granted = permissionStatus.notificationListenerEnabled,
                         icon = { Icon(painterResource(Res.drawable.info), null) },
-                        index = 1,
-                        count = 3,
+                        index = 2,
+                        count = 4,
                         onClick = { activeRationale = PermissionRationaleDialog.NOTIFICATION_LISTENER }
                     )
                 }
@@ -857,8 +880,8 @@ fun FocusGuardSettingsScreen(
                         description = stringResource(Res.string.focus_guard_battery_desc),
                         granted = permissionStatus.ignoringBatteryOptimizations,
                         icon = { Icon(painterResource(Res.drawable.bolt), null) },
-                        index = 2,
-                        count = 3,
+                        index = 3,
+                        count = 4,
                         onClick = { activeRationale = PermissionRationaleDialog.BATTERY }
                     )
                 }

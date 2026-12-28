@@ -44,6 +44,7 @@ import org.nsh07.pomodoro.data.StateRepository
 import org.nsh07.pomodoro.data.TopicRepository
 import org.nsh07.pomodoro.focusGuard.AndroidFocusGuardController
 import org.nsh07.pomodoro.focusGuard.DndStateCoordinator
+import org.nsh07.pomodoro.focusGuard.FocusGuardAppMonitor
 import org.nsh07.pomodoro.focusGuard.FocusGuardController
 import org.nsh07.pomodoro.focusGuard.FocusGuardSafetyAllowlist
 import org.nsh07.pomodoro.service.AndroidTimerHelper
@@ -63,6 +64,7 @@ val servicesModule = module {
     single<AppPreferenceRepository>() bind PreferenceRepository::class
     single<StateRepository>()
     single<FocusGuardSafetyAllowlist>()
+    single<FocusGuardAppMonitor>()
     single<DndStateCoordinator> { DndStateCoordinator(get(), get<NotificationManager>()) }
     single<AndroidFocusGuardController>() bind FocusGuardController::class
     single<AndroidTimerHelper>() bind TimerHelper::class

@@ -17,48 +17,56 @@
 
 package org.nsh07.pomodoro.focusGuard
 
+import android.app.AppOpsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.net.toUri
 
 data class FocusGuardPermissionStatus(
-    val accessibilityEnabled: Boolean = false,
+    val usageAccessEnabled: Boolean = false,
+    val overlayEnabled: Boolean = false,
     val notificationListenerEnabled: Boolean = false,
     val ignoringBatteryOptimizations: Boolean = false
 )
 
 object FocusGuardPermissions {
-    private const val ACCESSIBILITY_SERVICE_CLASS =
-        "org.nsh07.pomodoro.focusGuard.FocusGuardAccessibilityService"
     private const val NOTIFICATION_LISTENER_CLASS =
         "org.nsh07.pomodoro.focusGuard.FocusGuardNotificationListenerService"
 
     fun checkStatus(context: Context): FocusGuardPermissionStatus = FocusGuardPermissionStatus(
-        accessibilityEnabled = isAccessibilityServiceEnabled(context),
+        usageAccessEnabled = isUsageStatsEnabled(context),
+        overlayEnabled = isOverlayEnabled(context),
         notificationListenerEnabled = isNotificationListenerEnabled(context),
         ignoringBatteryOptimizations = isIgnoringBatteryOptimizations(context)
     )
 
-    fun isAccessibilityServiceEnabled(context: Context): Boolean {
-        val enabledServices = Settings.Secure.getString(
-            context.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
-
-        val expectedFull = "${context.packageName}/$ACCESSIBILITY_SERVICE_CLASS"
-        val expectedShort = "${context.packageName}/.focusGuard.FocusGuardAccessibilityService"
-
-        return enabledServices
-            .split(':')
-            .any { entry ->
-                entry.equals(expectedFull, ignoreCase = true) ||
-                    entry.equals(expectedShort, ignoreCase = true)
-            }
+    fun isUsageStatsEnabled(context: Context): Boolean {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
+            ?: return false
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+        }
+        return mode == AppOpsManager.MODE_ALLOWED
     }
+
+    fun isOverlayEnabled(context: Context): Boolean = Settings.canDrawOverlays(context)
 
     fun isNotificationListenerEnabled(context: Context): Boolean {
         val enabledPackages = NotificationManagerCompat.getEnabledListenerPackages(context)
@@ -82,11 +90,22 @@ object FocusGuardPermissions {
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
-    fun openAccessibilitySettings(context: Context) {
-        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+    fun openUsageAccessSettings(context: Context) =
+        openSettingsWithOptionalPackage(context, Settings.ACTION_USAGE_ACCESS_SETTINGS)
+
+    fun openOverlaySettings(context: Context) =
+        openSettingsWithOptionalPackage(context, Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+
+    private fun openSettingsWithOptionalPackage(context: Context, action: String) {
+        val withPackage = Intent(action).apply {
+            data = "package:${context.packageName}".toUri()
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        runCatching { context.startActivity(intent) }
+        val fallback = Intent(action).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(withPackage) }
+            .onFailure { runCatching { context.startActivity(fallback) } }
     }
 
     fun openNotificationListenerSettings(context: Context) {

@@ -29,34 +29,36 @@ import android.telecom.TelecomManager
 /**
  * Safety allowlist guaranteeing Focus Guard never blocks Tomato itself, the active launcher,
  * SystemUI, phone/dialer, emergency call screens, Android Settings, default keyboard, clock,
- * or permission/package UI. Cached briefly to avoid repeated `PackageManager` IPC on every event.
+ * or permission/package UI. Cached atomically to avoid repeated `PackageManager` IPC on every tick.
  */
 class FocusGuardSafetyAllowlist(private val context: Context) {
 
-    @Volatile
-    private var cachedPackages: Set<String> = emptySet()
+    private data class AllowlistCache(
+        val protectedPackages: Set<String>,
+        val homeLauncherPackages: Set<String>,
+        val expiresAtElapsedMs: Long
+    )
 
     @Volatile
-    private var cacheExpiresAtElapsedMs: Long = 0L
+    private var cache: AllowlistCache? = null
 
-    fun getProtectedPackages(): Set<String> {
+    fun getProtectedPackages(): Set<String> = getOrRefreshCache().protectedPackages
+
+    fun getHomeLauncherPackages(): Set<String> = getOrRefreshCache().homeLauncherPackages
+
+    private fun getOrRefreshCache(): AllowlistCache {
         val now = SystemClock.elapsedRealtime()
-        val cached = cachedPackages
-        if (cached.isNotEmpty() && now < cacheExpiresAtElapsedMs) {
-            return cached
+        val existing = cache
+        if (existing != null && now < existing.expiresAtElapsedMs) {
+            return existing
         }
-        val fresh = computeProtectedPackages()
-        cachedPackages = fresh
-        cacheExpiresAtElapsedMs = now + CACHE_TTL_MS
+        val fresh = computeCache(now)
+        cache = fresh
         return fresh
     }
 
-    fun isProtected(packageName: String): Boolean {
-        if (packageName.isBlank()) return true
-        return packageName in getProtectedPackages()
-    }
-
-    private fun computeProtectedPackages(): Set<String> {
+    private fun computeCache(nowElapsedMs: Long): AllowlistCache {
+        val homeLaunchers = resolveHomeLauncherPackages()
         val protected = mutableSetOf(
             context.packageName,
             "android",
@@ -104,21 +106,38 @@ class FocusGuardSafetyAllowlist(private val context: Context) {
             "com.hihonor.deskclock"
         )
 
-        resolveDefaultLauncherPackage()?.let(protected::add)
-        resolveSettingsPackage()?.let(protected::add)
+        protected.addAll(homeLaunchers)
+        resolveIntentPackage(Intent(Settings.ACTION_SETTINGS))?.let(protected::add)
         resolveDefaultDialerPackage()?.let(protected::add)
         resolveIntentPackage(Intent(Intent.ACTION_DIAL))?.let(protected::add)
         resolveIntentPackage(Intent(AlarmClock.ACTION_SHOW_ALARMS))?.let(protected::add)
         resolveDefaultInputMethodPackage()?.let(protected::add)
 
-        return protected
+        return AllowlistCache(
+            protectedPackages = protected,
+            homeLauncherPackages = homeLaunchers,
+            expiresAtElapsedMs = nowElapsedMs + CACHE_TTL_MS
+        )
     }
 
-    private fun resolveDefaultLauncherPackage(): String? =
-        resolveIntentPackage(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
-
-    private fun resolveSettingsPackage(): String? =
-        resolveIntentPackage(Intent(Settings.ACTION_SETTINGS))
+    /**
+     * Queries all Home launcher activities instead of calling `resolveActivity`, which returns the
+     * `"android"` resolver chooser when a user has multiple launchers with no default set.
+     */
+    private fun resolveHomeLauncherPackages(): Set<String> = runCatching {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val pm = context.packageManager
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(intent, 0)
+        }
+        resolved
+            .mapNotNull { it.activityInfo?.packageName }
+            .filter { it.isNotBlank() && it != "android" }
+            .toSet()
+    }.getOrDefault(emptySet())
 
     private fun resolveIntentPackage(intent: Intent): String? = runCatching {
         val pm = context.packageManager

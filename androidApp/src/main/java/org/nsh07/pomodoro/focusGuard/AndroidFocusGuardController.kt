@@ -42,9 +42,9 @@ import org.nsh07.pomodoro.ui.timerScreen.viewModel.TimerMode
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Runtime enforcement snapshot mirrored into [SharedPreferences] so OS-restarted
- * [FocusGuardAccessibilityService] and [FocusGuardNotificationListenerService] instances always
- * see the latest policy and temporary unlocks even after process death.
+ * Runtime enforcement snapshot mirrored into [SharedPreferences] so [FocusGuardAppMonitor] and
+ * [FocusGuardNotificationListenerService] always see the latest policy and temporary unlocks even
+ * after process death.
  */
 object FocusGuardSnapshotStore {
     private const val PREFS_NAME = "focus_guard_runtime"
@@ -182,7 +182,8 @@ class AndroidFocusGuardController(
     private val groupRepository: FocusAppGroupRepository,
     private val topicRepository: TopicRepository,
     private val stateRepository: StateRepository,
-    private val safetyAllowlist: FocusGuardSafetyAllowlist
+    private val safetyAllowlist: FocusGuardSafetyAllowlist,
+    private val appMonitor: FocusGuardAppMonitor
 ) : FocusGuardController {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -197,6 +198,7 @@ class AndroidFocusGuardController(
     private val _sessionStats = MutableStateFlow(FocusGuardSessionStats())
     override val sessionStats: StateFlow<FocusGuardSessionStats> = _sessionStats.asStateFlow()
 
+    private val stateLock = Any()
     private val tempUnlocks = mutableMapOf<String, Long>()
     private val tempUnlockGrants = mutableMapOf<String, Long>()
 
@@ -214,7 +216,7 @@ class AndroidFocusGuardController(
         // Hydrate any valid (non-expired, pre-reboot-safe) temp unlocks after process death
         val snapshot = FocusGuardSnapshotStore.load(context)
         if (snapshot.tempUnlockedUntilElapsedMs.isNotEmpty()) {
-            synchronized(tempUnlocks) {
+            synchronized(stateLock) {
                 tempUnlocks.putAll(snapshot.tempUnlockedUntilElapsedMs)
                 tempUnlockGrants.putAll(snapshot.tempUnlockGrantedAtElapsedMs)
             }
@@ -348,7 +350,7 @@ class AndroidFocusGuardController(
             val topicId = stateRepository.currentTopicId.value
 
             // Prune expired or post-reboot stale temp unlocks
-            val (unlocksCopy, grantsCopy) = synchronized(tempUnlocks) {
+            val (unlocksCopy, grantsCopy) = synchronized(stateLock) {
                 tempUnlocks.entries.removeAll { (_, until) ->
                     until <= now || (until - now) > FocusGuardEffectiveState.MAX_TEMP_UNLOCK_DURATION_MS
                 }
@@ -375,15 +377,32 @@ class AndroidFocusGuardController(
                 FocusGuardEffectiveState.Inactive
             }
 
-            if (stateGeneration.get() != generation) return@withLock
+            val shouldStartStatsReset = !wasEnforced && resolved.isFocusSessionEnforced && triggerInitialNotificationSweep
+            val committed = synchronized(stateLock) {
+                if (stateGeneration.get() != generation) {
+                    false
+                } else {
+                    _effectiveState.value = resolved
+                    FocusGuardSnapshotStore.save(context, resolved)
+                    true
+                }
+            }
+            if (!committed) return@withLock
 
             // Reset counters when a brand-new focus session starts
-            if (!wasEnforced && resolved.isFocusSessionEnforced && triggerInitialNotificationSweep) {
+            if (shouldStartStatsReset) {
                 clearSessionStats()
             }
 
-            _effectiveState.value = resolved
-            FocusGuardSnapshotStore.save(context, resolved)
+            if (resolved.isFocusSessionEnforced && resolved.shouldBlockApps) {
+                if (stateGeneration.get() != generation) return@withLock
+                appMonitor.start(
+                    effectiveStateProvider = { _effectiveState.value },
+                    onAppDeflected = ::recordAppDeflected
+                )
+            } else {
+                appMonitor.stop()
+            }
 
             if (resolved.isFocusSessionEnforced && resolved.shouldSuppressNotifications) {
                 requestNotificationListenerRebindIfNeeded()
@@ -395,13 +414,14 @@ class AndroidFocusGuardController(
     }
 
     override fun releaseAll() {
-        stateGeneration.incrementAndGet()
-        synchronized(tempUnlocks) {
+        synchronized(stateLock) {
+            stateGeneration.incrementAndGet()
             tempUnlocks.clear()
             tempUnlockGrants.clear()
+            _effectiveState.value = FocusGuardEffectiveState.Inactive
+            FocusGuardSnapshotStore.clear(context)
         }
-        _effectiveState.value = FocusGuardEffectiveState.Inactive
-        FocusGuardSnapshotStore.clear(context)
+        appMonitor.stop()
     }
 
     override suspend fun updateConfig(transform: (FocusGuardConfig) -> FocusGuardConfig) {
@@ -456,53 +476,38 @@ class AndroidFocusGuardController(
     override fun grantTempUnlock(packageName: String, durationMs: Long) {
         val now = SystemClock.elapsedRealtime()
         val clampedMs = durationMs.coerceIn(1_000L, FocusGuardEffectiveState.MAX_TEMP_UNLOCK_DURATION_MS)
-        val until = now + clampedMs
-        val (unlocksCopy, grantsCopy) = synchronized(tempUnlocks) {
-            tempUnlocks[packageName] = until
+        updateTempUnlocks {
+            tempUnlocks[packageName] = now + clampedMs
             tempUnlockGrants[packageName] = now
-            tempUnlocks.toMap() to tempUnlockGrants.toMap()
-        }
-        val current = _effectiveState.value
-        if (current.isFocusSessionEnforced) {
-            val updated = current.copy(
-                tempUnlockedUntilElapsedMs = unlocksCopy,
-                tempUnlockGrantedAtElapsedMs = grantsCopy
-            )
-            _effectiveState.value = updated
-            FocusGuardSnapshotStore.save(context, updated)
         }
     }
 
     override fun revokeTempUnlock(packageName: String) {
-        val (unlocksCopy, grantsCopy) = synchronized(tempUnlocks) {
+        updateTempUnlocks {
             tempUnlocks.remove(packageName)
             tempUnlockGrants.remove(packageName)
-            tempUnlocks.toMap() to tempUnlockGrants.toMap()
-        }
-        val current = _effectiveState.value
-        if (current.isFocusSessionEnforced) {
-            val updated = current.copy(
-                tempUnlockedUntilElapsedMs = unlocksCopy,
-                tempUnlockGrantedAtElapsedMs = grantsCopy
-            )
-            _effectiveState.value = updated
-            FocusGuardSnapshotStore.save(context, updated)
         }
     }
 
     override fun clearAllTempUnlocks() {
-        synchronized(tempUnlocks) {
+        updateTempUnlocks {
             tempUnlocks.clear()
             tempUnlockGrants.clear()
         }
-        val current = _effectiveState.value
-        if (current.isFocusSessionEnforced) {
-            val updated = current.copy(
-                tempUnlockedUntilElapsedMs = emptyMap(),
-                tempUnlockGrantedAtElapsedMs = emptyMap()
-            )
-            _effectiveState.value = updated
-            FocusGuardSnapshotStore.save(context, updated)
+    }
+
+    private fun updateTempUnlocks(mutate: () -> Unit) {
+        synchronized(stateLock) {
+            mutate()
+            val current = _effectiveState.value
+            if (current.isFocusSessionEnforced) {
+                val updated = current.copy(
+                    tempUnlockedUntilElapsedMs = tempUnlocks.toMap(),
+                    tempUnlockGrantedAtElapsedMs = tempUnlockGrants.toMap()
+                )
+                _effectiveState.value = updated
+                FocusGuardSnapshotStore.save(context, updated)
+            }
         }
     }
 
