@@ -414,8 +414,9 @@ actual fun FocusGuardTimerBadge(
         )
     }
 
-    val missingPermission = (config.blockApps && !permissionStatus.accessibilityEnabled) ||
-        (config.suppressNotifications && !permissionStatus.notificationListenerEnabled)
+    val missingPermission =
+        (config.blockApps && (!permissionStatus.usageAccessEnabled || !permissionStatus.overlayEnabled)) ||
+            (config.suppressNotifications && !permissionStatus.notificationListenerEnabled)
 
     val label = when {
         missingPermission ->
