@@ -196,11 +196,10 @@ class FocusGuardBlockActivity : ComponentActivity() {
                                 Spacer(Modifier.height(12.dp))
                                 OutlinedButton(
                                     onClick = {
-                                        focusGuardController.grantTempUnlock(
+                                        allowAndOpenApp(
                                             blockedPackage,
                                             effectiveState.tempUnlockDurationMs
                                         )
-                                        finish()
                                     },
                                     shapes = ButtonDefaults.shapes(),
                                     modifier = Modifier
@@ -233,6 +232,17 @@ class FocusGuardBlockActivity : ComponentActivity() {
         val blockedPackage = intent?.getStringExtra(EXTRA_BLOCKED_PACKAGE)
         blockedPackageState = blockedPackage
         blockedAppLabelState = blockedPackage?.let { installedAppProvider.getAppLabelOrNull(it) }
+    }
+
+    private fun allowAndOpenApp(packageName: String, durationMs: Long) {
+        focusGuardController.grantTempUnlock(packageName, durationMs)
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        }
+        if (launchIntent != null) {
+            runCatching { startActivity(launchIntent) }
+        }
+        finish()
     }
 
     private fun returnToFocus() {
